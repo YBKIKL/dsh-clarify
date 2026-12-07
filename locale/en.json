@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Information check / Task dispatch",
+    "description": "Give it a task name and it lists the details still missing (check), or researches them first and marks each value with its source (fill). Once the details are settled, the second tab splits the task into packages for sub-agents (web research / coding / review / image & Unity) and reports a progress table after acceptance."
+  }
+}

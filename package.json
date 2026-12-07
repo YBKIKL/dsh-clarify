@@ -1,0 +1,50 @@
+{
+  "name": "dsh-clarify",
+  "version": "1.2.1",
+  "description": "先问清楚再动手：给一个任务名，它列出还缺哪些信息、配置、参数（核对），或先去查证再补上并标来源（补全）；核齐了在第二个标签里把任务拆成任务包派给子 AI。 | Ask first, act second: turn a task name into a missing-info checklist, then dispatch task packages to sub-agents.",
+  "type": "module",
+  "license": "MIT",
+  "author": "月饼",
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "clarify",
+    "requirements",
+    "checklist",
+    "subagent",
+    "dispatch"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.2.3-alpha.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-api-gateway",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
+    }
+  }
+}
