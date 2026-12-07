@@ -4,7 +4,7 @@
  * 三块东西：
  *   1. 运行时 skill：约束 agent 怎么列「待核对清单」、怎么派活。
  *   2. 待答表单接口（/api/info-check/*）：任何会话（含子 AI）都能提交一张表单，
- *      月饼在右侧栏面板里逐项点选/填写，答案存成 JSON 文件再被读取。
+ *      用户在右侧栏面板里逐项点选/填写，答案存成 JSON 文件再被读取。
  *   3. 两个 Agent 工具：info_check_submit（提交表单）、info_check_wait（取答案）。
  *
  * 表单存在 %TEMP%\dsh-info-check\forms\<id>.json，一表单一个文件，跨会话共享。
@@ -50,7 +50,7 @@ const CONTENT = `# 信息核对
 
 ## 工具库联动
 
-生成清单前先看一眼工具库有什么：\`Get-ChildItem "D:\\月书\\小鱼的工具库" -Force\`（只看顶层条目名）。
+生成清单前先问一句「工具库在哪」（由用户自己指定，别猜路径、别无脑写死）；用户指了就先看一眼顶层条目名。
 
 - 工具库非空 → 清单里加一项：\`{ "label": "用工具库里的哪些（可多选，也能自己填）", "type": "multi", "options": ["条目名 —— 一句话说明它是干嘛的"] }\`。只放和本任务相关的条目，最多 12 个。
 - **选项必须带用途**：每条写成「名称 —— 它是干嘛的 / 什么时候用」，例如 \`"mtkclient —— 联发科手机刷机救砖"\`。看不出来用途就去看目录里的 README / 子文件猜，实在猜不到就只写名称。
@@ -87,7 +87,7 @@ const CONTENT = `# 信息核对
 
 ## 用工具发核对表单（子 AI 也能用）
 
-清单除了写在正式回复里，也可以用工具直接发给她，这条路**任何会话都通**（含子 AI 自己的会话）。开放口径是月饼 2026-12-07 拍板的：
+清单除了写在正式回复里，也可以用工具直接发给她，这条路**任何会话都通**（含子 AI 自己的会话）。开放口径是用户 2026-12-07 拍板的：
 
 1. 调 \`info_check_submit\`：\`title\` + \`items\`（每项 \`label\` / \`type\` / \`options\`），可选 \`optional\`、\`note\`；**子 AI 必须填 \`source\`＝自己的角色名**（网络查找 / 程序编程 / 审核 / 图像·Unity），主会话（小鱼自己）省略。
 2. 调 \`info_check_wait\`（带 \`formId\`，可加 \`timeoutSec\`，最多 600 秒）取她的点选结果；没答返回 \`answered:false\`。
@@ -134,7 +134,7 @@ const CONTENT = `# 信息核对
 
 - 用 \`subagent\`（独立上下文），不用 \`workflow\`。
 - 同时最多 **5 个**子 AI，其余按编号排队；自动分发时不用先问她排队顺序，直接按编号压着来。
-- 每个 subagent 的 prompt ＝ **任务包 6 项（路径写真绝对路径，不给「你懂的」）** ＋ 对应角色的提示词。角色提示词完整版在 \`D:\\月书\\月引\\小鱼的帮手团队\\提示词.md\`，赶时间就用下面的简版。
+角色提示词的完整版由用户自己维护（放在用户自己的团队设计文档里）；赶时间就用下面的简版。
 - 子 AI 的结论只回到我这里汇总，**不直接发给她**——她只该收到一份说法。
 
 ### 四个角色（拼进 subagent prompt 的简版）
@@ -407,7 +407,7 @@ export function apply(ctx) {
       () => toolCtx.tools.register({
         name: 'info_check_submit',
         description:
-          '把一张「信息核对清单」提交给月饼：它会出现在右侧栏「信息核对」面板的「待答表单」里，她逐项点选 / 填写。'
+          '把一张「信息核对清单」提交给用户：它会出现在右侧栏「信息核对」面板的「待答表单」里，她逐项点选 / 填写。'
           + '只列她还没给的信息、配置、参数，别替她填。提交后用 info_check_wait 取答案。'
           + '子 AI 也能用：须在 source 填自己的角色名（网络查找 / 程序编程 / 审核 / 图像·Unity），清单会分到面板「子 AI 的清单」那区并按时间排队；'
           + '子 AI 可以用补全模式出清单，但补上的值必须标【查到的】（带来源）或【我猜的】。',
@@ -458,7 +458,7 @@ export function apply(ctx) {
             source: form.source || '',
             questionCount: form.items.length + form.optional.length,
             file: formPath(form.id),
-            next: '调 info_check_wait（可带 timeoutSec 等）取月饼的答案',
+            next: '调 info_check_wait（可带 timeoutSec 等）取用户的答案',
           }, null, 2)
         },
       }),
@@ -469,7 +469,7 @@ export function apply(ctx) {
       () => toolCtx.tools.register({
         name: 'info_check_wait',
         description:
-          '取月饼对某张待答表单的回答。没答时返回 answered:false，可带 timeoutSec 等着（默认 0＝马上返回，最多 600 秒）。',
+          '取用户对某张待答表单的回答。没答时返回 answered:false，可带 timeoutSec 等着（默认 0＝马上返回，最多 600 秒）。',
         parameters: {
           type: 'object',
           properties: {
@@ -494,7 +494,7 @@ export function apply(ctx) {
           }
           return form.answered === true
             ? JSON.stringify({ ok: true, answered: true, formId: id, title: form.title, answers: form.answers || {}, answeredAt: form.answeredAt }, null, 2)
-            : JSON.stringify({ ok: true, answered: false, formId: id, title: form.title, hint: '月饼还没答。稍后再调一次，或带 timeoutSec 等着。' }, null, 2)
+            : JSON.stringify({ ok: true, answered: false, formId: id, title: form.title, hint: '用户还没答。稍后再调一次，或带 timeoutSec 等着。' }, null, 2)
         },
       }),
       'info-check: wait tool',

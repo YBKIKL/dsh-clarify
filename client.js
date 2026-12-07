@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     const BRIDGE_STORE = 'dsh.info-check.bridge.v1'
     const BRIDGE_EVENT = 'dsh-info-check-bridge'
     const DISPATCH_ROLES = ['网络查找', '程序编程', '审核', '图像 / Unity', '我自己做']
-    const KB_API = 'http://127.0.0.1:47600'
+    const KB_API = (globalThis.localStorage && localStorage.getItem('dsh.clarify.kbApi')) || 'http://127.0.0.1:47600'
     // 待答表单走 host 自己的两条 exact 路由（同源、带登录态）。别用 /api 前缀：
     // /api 是 DSH 自己的通道，插进去会被它 404 掉。
     const FORMS_URL = '/info-check/forms'
