@@ -21,11 +21,17 @@ window.__ModuleLoader__.load({
     const BRIDGE_STORE = 'dsh.info-check.bridge.v1'
     const BRIDGE_EVENT = 'dsh-info-check-bridge'
     const DISPATCH_ROLES = ['网络查找', '程序编程', '审核', '图像 / Unity', '我自己做']
+    // UI 画布（手绘界面）标签
+    const UI_ID = ID + ':ui'
+    const UI_KIND = KIND + '-ui'
     const KB_API = (globalThis.localStorage && localStorage.getItem('dsh.clarify.kbApi')) || 'http://127.0.0.1:47600'
     // 待答表单走 host 自己的两条 exact 路由（同源、带登录态）。别用 /api 前缀：
     // /api 是 DSH 自己的通道，插进去会被它 404 掉。
     const FORMS_URL = '/info-check/forms'
     const ANSWERS_URL = '/info-check/answers'
+    const DISMISS_URL = '/info-check/dismiss'
+    const SEND_URL = '/info-check/send'
+    const LOG_URL = '/info-check/log'
 
     function uuid() {
       if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -33,6 +39,17 @@ window.__ModuleLoader__.load({
         const r = (Math.random() * 16) | 0
         return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
       })
+    }
+
+    /** 埋点：面板里点了什么，写进 host 的日志（排查用，不影响功能）。 */
+    function plog(msg) {
+      try {
+        fetch(LOG_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ msg: String(msg || '') }),
+        }).catch(() => { /* 打点失败无所谓 */ })
+      } catch { /* ignore */ }
     }
 
     function textOf(blocks) {
@@ -118,11 +135,16 @@ window.__ModuleLoader__.load({
       .ti-opt-on{background:#6b5cff;border-color:#6b5cff;color:#ffffff;}
       .ti-select{box-sizing:border-box;width:100%;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;border-radius:6px;padding:5px 8px;font-size:12.5px;}
       .ti-sw{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--dsw-alias-label-secondary);}
+      .ti-route{display:flex;align-items:center;gap:8px;}
+      .ti-route .ti-label{margin:0;white-space:nowrap;}
+      .ti-route-select{width:auto;flex:0 0 auto;min-width:130px;padding:4px 6px;font-size:12px;}
       .ti-pack{border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;}
       .ti-pack-head{display:flex;justify-content:space-between;align-items:center;gap:6px;}
       .ti-mini{align-self:flex-start;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);border-radius:6px;padding:3px 8px;font-size:11.5px;cursor:pointer;}
       .ti-actions{display:flex;gap:6px;flex-wrap:wrap;}
       .ti-row2{display:flex;align-items:center;gap:8px;}
+      .ti-dismiss{align-self:center;padding:2px 8px;font-size:11px;line-height:1.4;}
+      .ti-dismiss:hover{color:var(--dsw-alias-state-error-primary,#c0392b);border-color:var(--dsw-alias-state-error-primary,#c0392b);}
       .ti-row2 .ti-submit{flex:1 1 auto;}
       .ti-funcs{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
       .ti-func{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;}
@@ -204,18 +226,21 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 面板顶部的「待答表单」：任何会话（含子 AI）提交的清单都落到这里，点开就能填、交回。 */
-    function PendingForms() {
+    /** 面板顶部的「待答表单」：任何会话（含子 AI）提交的清单都落到这里，点开就能填、交回。
+     *  每张表单自己带一个「答完交给谁」：交给上级（小鱼）/ 回给提问的子 AI。 */
+    function PendingForms({ sessionId, remote }) {
       const [forms, setForms] = useState([])
       const [openId, setOpenId] = useState('')
       const [values, setValues] = useState({})
+      const [notes, setNotes] = useState({})
       const [hint, setHint] = useState('')
       const [status, setStatus] = useState('idle')
+      const [dismissing, setDismissing] = useState('')
       const [loadErr, setLoadErr] = useState('')
 
       const load = useCallback(() => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-        fetch(FORMS_URL, { headers: { accept: 'application/json' } })
+        fetch(FORMS_URL + '?sessionId=' + encodeURIComponent(sessionId || ''), { headers: { accept: 'application/json' } })
           .then((r) => {
             if (!r.ok) throw new Error('HTTP ' + r.status)
             return r.json()
@@ -225,7 +250,7 @@ window.__ModuleLoader__.load({
             setForms(Array.isArray(j && j.forms) ? j.forms : [])
           })
           .catch((e) => setLoadErr(String((e && e.message) || e)))
-      }, [])
+      }, [sessionId])
 
       useEffect(() => {
         load()
@@ -247,13 +272,15 @@ window.__ModuleLoader__.load({
         setStatus('sending')
         setHint('')
         const answers = values[form.id] || {}
+        // 表单答题只落文件、等提问方自己取（v1.5 起不再从表单往外推）。
+        const target = 'self'
         const ctrl = typeof AbortController === 'function' ? new AbortController() : null
         const timer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null
         try {
           const res = await fetch(ANSWERS_URL, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: form.id, answers }),
+            body: JSON.stringify({ id: form.id, answers, target, note: notes[form.id] || '' }),
             signal: ctrl ? ctrl.signal : undefined,
           })
           const j = await res.json()
@@ -261,13 +288,61 @@ window.__ModuleLoader__.load({
           setForms((old) => old.filter((f) => f.id !== form.id))
           setOpenId('')
           const n = Object.keys(answers).length
-          setHint('已交：' + form.title + (n > 0 ? '（' + n + ' 项）' : ''))
-          setTimeout(() => setHint(''), 6000)
+          // 交完顺手叫醒提问方：把答案作为一条消息推进它的会话，它不用干等轮询。
+          const asker = form.sessionId && String(form.sessionId) !== String(sessionId) ? String(form.sessionId) : ''
+          let woke = false
+          if (asker) {
+            const lines = (form.items || []).concat(form.optional || [])
+              .map((f) => {
+                const v = answers[f.label]
+                if (v === undefined || v === '' || (Array.isArray(v) && v.length === 0)) return ''
+                return (f.label || '') + '：' + (Array.isArray(v) ? v.join('、') : v)
+              })
+              .filter(Boolean)
+            const myNote = String(notes[form.id] || '').trim()
+            const text = '信息核对答案：' + (form.title || '') + '\n' + (lines.join('\n') || '（其余没填）')
+              + (myNote ? '\n备注：' + myNote : '')
+              + '\n\n（她在面板里交了这张清单；按规矩：缺的就追缺的，齐了停在「可开工」等她喊。）'
+            try {
+              const r2 = await fetch(SEND_URL, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ from: sessionId, to: asker, text }),
+              })
+              const j2 = await r2.json().catch(() => null)
+              woke = !!(r2.ok && j2 && j2.ok === true)
+            } catch { /* 叫不醒就算了，它自己轮询也能拿到 */ }
+          }
+          setHint('已交：' + form.title + (n > 0 ? '（' + n + ' 项）' : '') + (woke ? ' · 已叫醒它' : ''))
+          setTimeout(() => setHint(''), 8000)
         } catch (e) {
           setHint('提交失败：' + String((e && e.message) || e))
         } finally {
           if (timer) clearTimeout(timer)
           setStatus('idle')
+        }
+      }
+
+      /** 手动清掉一张清单（只从待答列表移除，不删数据）。 */
+      const dismiss = async (form) => {
+        if (dismissing === form.id) return
+        setDismissing(form.id)
+        try {
+          const res = await fetch(DISMISS_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: form.id }),
+          })
+          const j = await res.json().catch(() => null)
+          if (!res.ok || !j || j.ok !== true) throw new Error((j && j.error) || ('HTTP ' + res.status))
+          setForms((old) => old.filter((f) => f.id !== form.id))
+          setOpenId('')
+          setHint('已清掉：' + form.title)
+          setTimeout(() => setHint(''), 5000)
+        } catch (e) {
+          setHint('清掉失败：' + String((e && e.message) || e))
+        } finally {
+          setDismissing('')
         }
       }
 
@@ -281,10 +356,18 @@ window.__ModuleLoader__.load({
             onClick: () => setOpenId(open ? '' : form.id),
           },
             h('span', { className: 'ti-out-title' }, (form.source ? form.source + '·问：' : '') + form.title),
-            h('span', { className: 'ti-count' },
-              (fields.length ? fields.length + ' 项' : '') +
-              (form.createdAt ? ' · ' + timeLabel(form.createdAt) : '') +
-              (open ? ' · 收起' : ' · 点开'))),
+            h('span', { className: 'ti-row2' },
+              h('span', { className: 'ti-count' },
+                (fields.length ? fields.length + ' 项' : '') +
+                (form.createdAt ? ' · ' + timeLabel(form.createdAt) : '') +
+                (open ? ' · 收起' : ' · 点开')),
+              h('button', {
+                type: 'button',
+                className: 'ti-mini ti-dismiss',
+                title: '清掉这张清单（只从待答列表移除）',
+                disabled: dismissing === form.id,
+                onClick: (e) => { e.stopPropagation(); dismiss(form) },
+              }, dismissing === form.id ? '…' : '清掉'))),
           open ? h('div', null,
             (form.items || []).map((it, i) => h(Field, {
               key: 'i' + i, item: it, value: v[it.label],
@@ -296,6 +379,13 @@ window.__ModuleLoader__.load({
               onChange: (x) => setField(form.id, it.label, x),
             })),
             form.note ? h('p', { className: 'ti-note' }, form.note) : null,
+            h('p', { className: 'ti-label' }, '备注（可选）'),
+            h('textarea', {
+              className: 'ti-input ti-textarea',
+              value: notes[form.id] || '',
+              placeholder: '还有什么要补充的，比如特殊要求、想改的地方',
+              onChange: (e) => setNotes((old) => Object.assign({}, old, { [form.id]: e.target.value })),
+            }),
             h('button', {
               type: 'button', className: 'ti-submit',
               disabled: status === 'sending',
@@ -347,7 +437,27 @@ window.__ModuleLoader__.load({
       const fileRef = useRef(null)
       const rootRef = useRef(null)
       const [dragging, setDragging] = useState(false)
+      // 核对 / 补全的请求投给谁：当前会话、上级、或在跑的子 AI（由 host 列出来）。
+      const [targetsList, setTargetsList] = useState(() => [{ id: '', label: '当前会话' }])
+      const [targetId, setTargetId] = useState('')
       const bridge = useBridge(sessionId)
+
+      useEffect(() => {
+        plog('mount version=2.2.7 sid=' + String(sessionId || ''))
+        let stop = false
+        const loadTargets = () => {
+          fetch('/info-check/targets?sessionId=' + encodeURIComponent(sessionId || ''), { headers: { accept: 'application/json' } })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j) => {
+              if (stop || !j || !Array.isArray(j.targets) || !j.targets.length) return
+              setTargetsList(j.targets)
+            })
+            .catch(() => { /* 拉不到就只给「当前会话」 */ })
+        }
+        loadTargets()
+        const timer = setInterval(loadTargets, 10000)
+        return () => { stop = true; clearInterval(timer) }
+      }, [sessionId])
 
       useEffect(() => {
         storeSet(draftKey, { name, values, noteText, strictOnly, probeFirst })
@@ -434,7 +544,7 @@ window.__ModuleLoader__.load({
         setName((old) => (String(old).trim() ? old : checklistTitle))
       }, [checklistTitle])
 
-      const sendText = (say, onSent) => {
+      const sendText = (say, onSent, to) => {
         setStatus('sending')
         setHintText('')
         // 发送超时兜底：prompt 万一挂住（比如标签页绑的会话不对），10 秒后明确报错，
@@ -451,19 +561,30 @@ window.__ModuleLoader__.load({
             setHintText('图片上传失败（知识库服务没开？）：' + failed[0].reason + ' —— 已改为只发文字，' + failed.length + ' 张图没带上')
             setTimeout(() => setHintText(''), 8000)
           }
-          return Promise.race([
-            remote.session.prompt({
+          // 投给别的会话（子 AI）时浏览器发不了，交给 host 的 /info-check/send 投递。
+          const other = to && String(to) !== String(sessionId) ? String(to) : ''
+          const call = other
+            ? fetch(SEND_URL, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ from: sessionId, to: other, text: full }),
+            }).then(async (r) => {
+              const j = await r.json().catch(() => null)
+              if (!r.ok || !j || j.ok !== true) throw new Error('投给子 AI 失败：' + ((j && j.error) || ('HTTP ' + r.status)))
+              return j
+            })
+            : remote.session.prompt({
               requestId: uuid(),
               sessionId,
               mode: 'queue',
               content: [{ type: 'text', text: full }],
-            }),
-            timeout,
-          ])
+            })
+          return Promise.race([call, timeout])
         }).then(
-          () => { setStatus('sent'); setTimeout(() => setStatus('idle'), 1500); if (onSent) onSent() },
+          () => { plog('sent ok target=' + (to || '(self)')); setStatus('sent'); setTimeout(() => setStatus('idle'), 1500); if (onSent) onSent() },
           (e) => {
             // 错误常驻，别 4 秒后自动消失——「点了没反应」就是这么来的。
+            plog('send FAIL ' + String((e && e.message) || e || '发送失败'))
             setStatus('error')
             setHintText(String((e && e.message) || e || '发送失败'))
           },
@@ -472,15 +593,20 @@ window.__ModuleLoader__.load({
 
       const submitMode = (mode) => {
         const t = name.trim()
+        plog('click mode=' + mode + ' target=' + (targetId || '(self)') + ' version=2.0.0 name=' + t)
         if (!t || status === 'sending') return
-        const head = mode === '补全' ? ('信息补全：' + t) : ('信息核对：' + t)
+        // 「交给子 AI（现场开）」＝不投给现成会话，而是让主线现场开一个子 AI 去做核对。
+        const spawn = targetId === '__spawn__'
+        const head = spawn
+          ? (mode === '补全' ? ('信息补全指派：' + t) : ('信息核对指派：' + t))
+          : (mode === '补全' ? ('信息补全：' + t) : ('信息核对：' + t))
         const flags = []
         if (mode === '补全') {
           flags.push(probeFirst ? '模式：先查证再补（查到的标来源，查不到标【我猜的】）' : '模式：直接列缺失项，不替我查')
         } else {
           flags.push(strictOnly ? '模式：只列缺什么，不查资料、不替我补' : '模式：可以顺手补上明显能确定的项，但要标清楚')
         }
-        sendText(head + '\n' + flags.join('\n'))
+        sendText(head + '\n' + flags.join('\n'), null, spawn ? undefined : (targetId || undefined))
       }
 
       const answerText = () => {
@@ -581,7 +707,7 @@ window.__ModuleLoader__.load({
         ref: rootRef,
       },
         h('style', null, STYLES),
-        h(PendingForms),
+        h(PendingForms, { sessionId, remote }),
         h('div', { className: 'ti-card' },
           h('div', {
             className: 'ti-imgbox',
@@ -662,7 +788,19 @@ window.__ModuleLoader__.load({
                   type: 'checkbox', checked: probeFirst,
                   onChange: (e) => setProbeFirst(e.target.checked),
                 }),
-                h('span', null, '先查证再补')))),
+                h('span', null, '先查证再补'))),
+            h('div', { className: 'ti-func' },
+              h('label', {
+                className: 'ti-sw',
+                title: '核对 / 补全的请求投给谁：当前会话、上级，或某个在跑的子 AI',
+              },
+                h('span', null, '发给'),
+                h('select', {
+                  className: 'ti-select ti-route-select',
+                  value: targetId,
+                  onChange: (e) => setTargetId(e.target.value),
+                }, targetsList.map((t) => h('option', { key: t.id || 'self', value: t.id || '' }, t.label))
+                  .concat([h('option', { key: 'spawn', value: '__spawn__' }, '交给子 AI（我现场开一个）')]))))),
           status === 'sent' && h('p', { className: 'ti-note' }, '已提交，等我在对话里回清单。'),
           status === 'error' && h('p', { className: 'ti-note ti-err' }, hintText || '提交失败，请重试。'),
           status !== 'error' && hintText ? h('p', { className: 'ti-note ti-warn' }, hintText) : null,
@@ -753,7 +891,7 @@ window.__ModuleLoader__.load({
           mode: 'queue',
           content: [{ type: 'text', text: say }],
         })).then(
-          () => { setStatus('sent'); setTimeout(() => setStatus('idle'), 1500); if (onSent) onSent() },
+          () => { plog('sent ok target=' + (to || '(self)')); setStatus('sent'); setTimeout(() => setStatus('idle'), 1500); if (onSent) onSent() },
           () => { setStatus('error'); setTimeout(() => setStatus('idle'), 2500) },
         )
       }
@@ -847,6 +985,508 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* ---------------- UI 画布（手绘界面，给小鱼照着做） ---------------- */
+    const UI_URL = '/info-check/designs'
+    const UI_TYPES = ['按钮', '输入框', '文本', '卡片', '下拉', '勾选框', '图片位', '子画布']
+    const UI_DEFAULT = {
+      按钮: { w: 120, h: 34, text: '按钮' },
+      输入框: { w: 200, h: 32, text: '' },
+      文本: { w: 160, h: 22, text: '文字' },
+      卡片: { w: 240, h: 140, text: '' },
+      下拉: { w: 180, h: 32, text: '请选择', options: ['选项一', '选项二'] },
+      勾选框: { w: 140, h: 24, text: '勾选', options: ['选项一', '选项二'] },
+      图片位: { w: 120, h: 120, text: '' },
+      子画布: { w: 220, h: 160, text: '' },
+    }
+
+    const UI_STYLES = `
+      .ui-shell{position:relative;display:flex;flex-direction:column;height:100%;min-height:0;}
+      .ui-root{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:6px;padding:8px;font-size:12.5px;color:var(--dsw-alias-label-primary);height:100%;box-sizing:border-box;overflow:auto;}
+      .ui-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+      .ui-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:0 0 auto;padding:5px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);max-width:100%;box-sizing:border-box;}
+      .ui-input{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;border-radius:5px;padding:4px 7px;font-size:12px;outline:none;font-family:inherit;}
+      .ui-mini{border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);border-radius:5px;padding:3px 7px;font-size:11.5px;cursor:pointer;}
+      .ui-mini:hover{border-color:#6b5cff;color:#8f84ff;}
+      .ui-core{border:1px solid #6b5cff;background:#6b5cff;color:#fff;border-radius:5px;padding:4px 9px;font-size:12px;font-weight:600;cursor:pointer;}
+      .ui-canvas{position:relative;margin-top:6px;border:1px dashed var(--dsw-alias-border-l2);border-radius:0;overflow:hidden;}
+      .ui-grid{background-image:linear-gradient(rgba(255,255,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.05) 1px,transparent 1px);background-size:10px 10px;}
+      .ui-el{position:absolute;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);border-radius:0;background:rgba(107,92,255,.10);color:var(--dsw-alias-label-primary);font-size:11.5px;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:move;user-select:none;white-space:pre-wrap;text-align:center;padding:2px;}
+      .ui-el.sel{outline:2px solid #6b5cff;outline-offset:1px;}
+      .ui-el.ui-child::after{content:'↳';position:absolute;left:2px;top:0;font-size:10px;color:#8f84ff;}
+      .ui-select{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;border-radius:5px;padding:3px 6px;font-size:12px;}
+      .ui-el.ui-sub{border:1px dashed #6b5cff;background:rgba(107,92,255,.06);background-image:linear-gradient(rgba(255,255,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.05) 1px,transparent 1px);background-size:10px 10px;align-items:flex-start;justify-content:flex-start;padding:4px;color:#8f84ff;}
+      .ui-handle{position:absolute;right:-4px;bottom:-4px;width:10px;height:10px;background:#6b5cff;border-radius:2px;cursor:nwse-resize;}
+      .ui-hint{font-size:11px;color:var(--dsw-alias-label-secondary);margin:0;line-height:1.5;}
+      .ui-err{color:var(--dsw-alias-state-error-primary,#c0392b);}
+      .ui-pad{display:flex;flex-direction:column;align-items:center;gap:2px;}
+      .ui-pad-float{position:absolute;right:8px;bottom:8px;z-index:20;padding:3px;background:rgba(18,18,24,.82);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.35);}
+      .ui-pad-grid{display:grid;grid-template-columns:20px 20px 20px;grid-template-rows:20px 20px 20px;gap:0;}
+      .ui-pad-grid button{width:20px;height:20px;padding:0;font-size:11px;line-height:1;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);border-radius:0;cursor:pointer;}
+      .ui-pad-grid button:hover{border-color:#6b5cff;color:#8f84ff;}
+      .ui-props{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--dsw-alias-border-l1);padding-top:6px;}
+      .ui-dock{flex:0 0 auto;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1));border-top:1px solid var(--dsw-alias-border-l2);box-shadow:0 -8px 18px rgba(0,0,0,.45);padding:8px;max-height:42vh;overflow:auto;box-sizing:border-box;}
+      .ui-props-closed .ui-props-body{display:none;}
+      .ui-ta{box-sizing:border-box;width:100%;min-height:48px;resize:vertical;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;border-radius:5px;padding:5px 7px;font-size:12px;font-family:inherit;outline:none;}
+    `
+
+    function UiCanvasBody({ sessionId }) {
+      const [canvas, setCanvas] = useState({ w: 360, h: 720 })
+      const [els, setEls] = useState([])
+      const [selId, setSelId] = useState('')
+      const [name, setName] = useState('新界面')
+      const [drag, setDrag] = useState(null)
+      const [designs, setDesigns] = useState([])
+      const [sizeEdit, setSizeEdit] = useState(false)
+      const [wDraft, setWDraft] = useState('360')
+      const [hDraft, setHDraft] = useState('720')
+      const [hint, setHint] = useState('')
+      const [err, setErr] = useState('')
+      // 视图缩放（Ctrl+滚轮在空白处）：只影响看，不改元素真实坐标/尺寸
+      const [zoom, setZoom] = useState(1)
+      const [optDraft, setOptDraft] = useState('')
+      const [snap, setSnap] = useState(true) // 吸附开关（画布边 / 中线 / 其它元素）
+      const [propsOpen, setPropsOpen] = useState(true) // 属性面板展开/收起
+      const [paletteOpen, setPaletteOpen] = useState(true) // 「加元素」那一行展开/收起
+      // 大画布平移：⬆⬅→⬇ 每次挪 40px；「动」按住拖动整块画布
+      const padRef = useRef(null)
+      const [padActive, setPadActive] = useState(false)
+      // 轮盘自己的位置（离面板右/下角的距离）——「动」按住拖的是它，不是画布
+      const [padPos, setPadPos] = useState({ right: 8, bottom: 8 })
+      const canvasRef = useRef(null)
+
+      const sel = els.find((e) => e.id === selId) || null
+
+      // 拖拽 / 拉大小：挂在 window 上，鼠标移出画布也不丢
+      useEffect(() => {
+        if (!drag) return undefined
+        const SNAP = 6 // 吸附阈值（屏幕像素，按 zoom 折算）
+        const GRID = 10 // 网格步长，和画布背景网格（background-size:10px）一致
+        // 网格吸附：离最近网格线在阈值内就吸上去
+        const snapGrid = (v) => {
+          const r = Math.round(v / GRID) * GRID
+          return Math.abs(r - v) <= SNAP / zoom ? r : v
+        }
+        // 一条轴上的吸附：把左/上边或右/下边吸到最近的候选线（画布边、中线、其它元素的边）
+        const snapAxis = (pos, size, targets) => {
+          let best = null
+          for (const t of targets) {
+            const d1 = t - pos
+            const d2 = t - (pos + size)
+            for (const d of [d1, d2]) {
+              if (Math.abs(d) > SNAP / zoom) continue
+              if (!best || Math.abs(d) < Math.abs(best)) best = d
+            }
+          }
+          return best === null ? pos : pos + best
+        }
+        // 拉大小只吸「正在拖的那条边」（右边/下边），绝不吸左边/上边，
+        // 否则 w 会被吸回 el.x，元素立刻塌成一坨。
+        const snapEdge = (fixed, size, targets) => {
+          let best = null
+          for (const t of targets) {
+            const d = t - (fixed + size)
+            if (Math.abs(d) > SNAP / zoom) continue
+            if (!best || Math.abs(d) < Math.abs(best)) best = d
+          }
+          return best === null ? size : size + best
+        }
+
+        const move = (e) => {
+          const dx = (e.clientX - drag.sx) / zoom
+          const dy = (e.clientY - drag.sy) / zoom
+          setEls((old) => {
+            const cur = old.find((x) => x.id === drag.id)
+            if (!cur) return old
+            // 候选吸附线：画布四边 + 中线 + 其它元素的边
+            const xs = [0, canvas.w / 2, canvas.w]
+            const ys = [0, canvas.h / 2, canvas.h]
+            for (const o of old) {
+              if (o.id === drag.id) continue
+              xs.push(o.x, o.x + o.w)
+              ys.push(o.y, o.y + o.h)
+            }
+            return old.map((el) => {
+              if (el.id !== drag.id) return el
+              if (drag.mode === 'move') {
+                // 夹在幕布内：左右上下都不许拖出画布
+                const nx = Math.min(Math.max(0, Math.round(drag.ox + dx)), Math.max(0, canvas.w - el.w))
+                const ny = Math.min(Math.max(0, Math.round(drag.oy + dy)), Math.max(0, canvas.h - el.h))
+                // 已经离开起点超过阈值就别再吸回去
+                const keepX = Math.abs(nx - drag.ox) > SNAP / zoom ? xs.filter((t) => Math.abs(t - drag.ox) > 1) : xs
+                const keepY = Math.abs(ny - drag.oy) > SNAP / zoom ? ys.filter((t) => Math.abs(t - drag.oy) > 1) : ys
+                const ex = snap ? snapAxis(nx, el.w, keepX) : nx
+                const ey = snap ? snapAxis(ny, el.h, keepY) : ny
+                // 边线没吸上就试网格，网格也没吸上就用原值
+                const fx = Math.round(snap ? (ex === nx ? snapGrid(nx) : ex) : nx)
+                const fy = Math.round(snap ? (ey === ny ? snapGrid(ny) : ey) : ny)
+                return {
+                  ...el,
+                  x: Math.min(Math.max(0, fx), Math.max(0, canvas.w - el.w)),
+                  y: Math.min(Math.max(0, fy), Math.max(0, canvas.h - el.h)),
+                }
+              }
+              const nw = Math.max(10, Math.round(drag.ow + dx))
+              const nh = Math.max(10, Math.round(drag.oh + dy))
+              let ww = snap ? Math.max(10, Math.round(snapEdge(el.x, nw, xs))) : nw
+              let hh = snap ? Math.max(10, Math.round(snapEdge(el.y, nh, ys))) : nh
+              if (snap && ww === nw) ww = Math.max(10, Math.round(snapGrid(el.x + nw) - el.x))
+              if (snap && hh === nh) hh = Math.max(10, Math.round(snapGrid(el.y + nh) - el.y))
+              // 不许拉出幕布：右边最多到画布右边，下边最多到画布底
+              ww = Math.min(ww, Math.max(10, canvas.w - el.x))
+              hh = Math.min(hh, Math.max(10, canvas.h - el.y))
+              return { ...el, w: ww, h: hh }
+            })
+          })
+        }
+        const up = () => setDrag(null)
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', up)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', up)
+        }
+      }, [drag, zoom, snap])
+
+      // Ctrl+滚轮缩放视图：必须用非 passive 监听，否则拦不住浏览器整页缩放
+      useEffect(() => {
+        const el = canvasRef.current
+        if (!el) return undefined
+        const onWheel = (e) => {
+          if (!e.ctrlKey) return
+          e.preventDefault()
+          setZoom((z) => Math.round(Math.max(0.25, Math.min(4, z * (e.deltaY > 0 ? 0.9 : 1.1))) * 100) / 100)
+        }
+        el.addEventListener('wheel', onWheel, { passive: false })
+        return () => el.removeEventListener('wheel', onWheel)
+      }, [])
+
+      // 「动」按住时拖动的是轮盘本身（长按移动整体位置）
+      useEffect(() => {
+        if (!padActive) return undefined
+        const move = (e) => {
+          const start = padRef.current
+          if (!start) return
+          const dx = e.clientX - start.x
+          const dy = e.clientY - start.y
+          padRef.current = { x: e.clientX, y: e.clientY }
+          setPadPos((p) => ({
+            right: Math.max(0, Math.min(1200, p.right - dx)),
+            bottom: Math.max(0, Math.min(1600, p.bottom - dy)),
+          }))
+        }
+        const up = () => { setPadActive(false); padRef.current = null }
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', up)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', up)
+        }
+      }, [padActive])
+
+      // 画布本身撑满内容、不滚动；真正能滚的是外层容器（面板）。
+      // 所以往上找第一个「可滚」的祖先再滚，否则点方向键毫无反应。
+      const panBy = (dx, dy) => {
+        let el = canvasRef.current ? canvasRef.current.parentElement : null
+        while (el && el !== document.body) {
+          const cs = window.getComputedStyle(el)
+          const scrollY = (cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight
+          const scrollX = (cs.overflowX === 'auto' || cs.overflowX === 'scroll') && el.scrollWidth > el.clientWidth
+          if (scrollY || scrollX) {
+            el.scrollLeft += dx
+            el.scrollTop += dy
+            try {
+              plog('pad pan ' + dx + ',' + dy + ' on ' + String(el.className || el.tagName) + ' top=' + Math.round(el.scrollTop) + ' left=' + Math.round(el.scrollLeft))
+            } catch { /* ignore */ }
+            return
+          }
+          el = el.parentElement
+        }
+        try { plog('pad pan ' + dx + ',' + dy + ' NO-SCROLLER') } catch { /* ignore */ }
+      }
+
+      const startPadDrag = (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        padRef.current = { x: e.clientX, y: e.clientY }
+        setPadActive(true)
+      }
+
+      const loadDesigns = useCallback(() => {
+        fetch(UI_URL + '?sessionId=' + encodeURIComponent(sessionId || ''), { headers: { accept: 'application/json' } })
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+          .then((j) => setDesigns(Array.isArray(j && j.designs) ? j.designs : []))
+          .catch((e) => setErr('取设计稿失败：' + String((e && e.message) || e)))
+      }, [sessionId])
+
+      useEffect(() => { loadDesigns() }, [loadDesigns])
+
+      const addEl = (type) => {
+        const d = UI_DEFAULT[type] || { w: 120, h: 32, text: type }
+        const id = 'el-' + Math.random().toString(16).slice(2, 8)
+        const maxY = els.reduce((m, e) => Math.max(m, e.y + e.h), 10)
+        const next = { id, type, text: d.text, fn: '', note: '', parent: '', options: Array.isArray(d.options) ? d.options.slice() : [], x: 12, y: Math.min(maxY + 8, Math.max(10, canvas.h - d.h - 10)), w: d.w, h: d.h }
+        setEls((old) => old.concat([next]))
+        setSelId(id)
+      }
+
+      const patchSel = (patch) => setEls((old) => old.map((e) => (e.id === selId ? { ...e, ...patch } : e)))
+      const delSel = () => {
+        setEls((old) => old.filter((e) => e.id !== selId))
+        setSelId('')
+      }
+
+      const save = async () => {
+        setErr('')
+        try {
+          const doc = { title: name, canvas, elements: els }
+          const res = await fetch(UI_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId, name, doc }),
+          })
+          const j = await res.json().catch(() => null)
+          if (!res.ok || !j || j.ok !== true) throw new Error((j && j.error) || ('HTTP ' + res.status))
+          setDesigns(Array.isArray(j.designs) ? j.designs : [])
+          setHint('已保存：' + (j.saved && j.saved.json ? j.saved.json : 'ok'))
+          setTimeout(() => setHint(''), 6000)
+        } catch (e) {
+          setErr('保存失败：' + String((e && e.message) || e))
+        }
+      }
+
+      const open = async (d) => {
+        setErr('')
+        try {
+          const res = await fetch(UI_URL + '?sessionId=' + encodeURIComponent(sessionId || '') + '&name=' + encodeURIComponent(d.name), { headers: { accept: 'application/json' } })
+          const j = await res.json().catch(() => null)
+          if (!res.ok || !j || !j.doc) throw new Error('读不到这份设计稿')
+          const doc = j.doc
+          setEls(Array.isArray(doc.elements) ? doc.elements : [])
+          if (doc.canvas) setCanvas({ w: doc.canvas.w || 360, h: doc.canvas.h || 720 })
+          setName(doc.title || d.name)
+          setSelId('')
+          setHint('已载入：' + d.name)
+          setTimeout(() => setHint(''), 5000)
+        } catch (e) {
+          setErr('载入失败：' + String((e && e.message) || e))
+        }
+      }
+
+      /** 删掉一份已保存的设计稿（.json + .md 一起删）。 */
+      const removeDesign = async (d) => {
+        if (!window.confirm('删掉这份设计稿？\n' + d.name)) return
+        setErr('')
+        try {
+          const res = await fetch(UI_URL + '?sessionId=' + encodeURIComponent(sessionId || '') + '&name=' + encodeURIComponent(d.name), { method: 'DELETE' })
+          const j = await res.json().catch(() => null)
+          if (!res.ok || !j || j.ok !== true) throw new Error((j && j.error) || ('HTTP ' + res.status))
+          setDesigns(Array.isArray(j.designs) ? j.designs : [])
+          setHint('已删除：' + d.name)
+          setTimeout(() => setHint(''), 5000)
+        } catch (e) {
+          setErr('删除失败：' + String((e && e.message) || e))
+        }
+      }
+
+      return h('div', { className: 'ui-shell' },
+        h('div', { className: 'ui-bar' },
+          h('input', { className: 'ui-input', type: 'text', value: name, placeholder: '界面名（比如 信息核对面板）', onChange: (e) => setName(e.target.value), style: { flex: '1 1 120px' } }),
+          h('button', { type: 'button', className: 'ui-core', onClick: save }, '保存'),
+          h('button', {
+            type: 'button', className: 'ui-mini', title: '展开 / 收起「加元素」那一行',
+            onClick: () => setPaletteOpen(!paletteOpen),
+          }, paletteOpen ? '收起元素 ▴' : '展开元素 ▾'),
+          h('button', { type: 'button', className: 'ui-mini', onClick: () => setSizeEdit(!sizeEdit) }, '改尺寸'),
+          h('button', {
+            type: 'button', className: 'ui-mini', title: '缩放复位到 100%',
+            onClick: () => setZoom(1),
+          }, Math.round(zoom * 100) + '%'),
+          h('label', { className: 'ui-hint', title: '开着：拖动/拉大小时吸到画布边、中线、其它元素', style: { cursor: 'pointer' } },
+            h('input', { type: 'checkbox', checked: snap, onChange: (e) => setSnap(e.target.checked) }),
+            ' 吸附'),
+          h('button', { type: 'button', className: 'ui-mini', onClick: loadDesigns }, '刷新')),
+        sizeEdit ? h('div', { className: 'ui-row' },
+          h('span', { className: 'ui-hint' }, '画布宽'),
+          h('input', { className: 'ui-input', type: 'number', value: wDraft, onChange: (e) => setWDraft(e.target.value), style: { width: '64px' } }),
+          h('span', { className: 'ui-hint' }, '高'),
+          h('input', { className: 'ui-input', type: 'number', value: hDraft, onChange: (e) => setHDraft(e.target.value), style: { width: '64px' } }),
+          h('button', {
+            type: 'button', className: 'ui-mini',
+            onClick: () => {
+              const w = Math.max(200, Math.min(2000, Number(wDraft) || 360))
+              const hh = Math.max(200, Math.min(4000, Number(hDraft) || 720))
+              setCanvas({ w, h: hh })
+              // 画布缩小时，把已有的元素收回幕布里
+              setEls((old) => old.map((el) => ({
+                ...el,
+                x: Math.min(el.x, Math.max(0, w - el.w)),
+                y: Math.min(el.y, Math.max(0, hh - el.h)),
+                w: Math.min(el.w, w),
+                h: Math.min(el.h, hh),
+              })))
+              setWDraft(String(w)); setHDraft(String(hh)); setSizeEdit(false)
+            },
+          }, '应用')) : null,
+        paletteOpen ? h('div', { className: 'ui-bar' },
+          h('span', { className: 'ui-hint' }, '加元素：'),
+          UI_TYPES.map((tp) => h('button', { key: tp, type: 'button', className: 'ui-mini', onClick: () => addEl(tp) }, tp))) : null,
+
+        h('div', { className: 'ui-root' },
+        h('style', null, UI_STYLES),
+
+        // 画布
+        h('div', {
+          ref: canvasRef,
+          className: 'ui-canvas',
+          style: { width: Math.round(canvas.w * zoom) + 'px', height: Math.round(canvas.h * zoom) + 'px', flex: '0 0 auto' },
+          onClick: () => setSelId(''),
+          title: 'Ctrl+滚轮 缩放视图（只影响看，不改元素尺寸）',
+        },
+          h('div', {
+            className: 'ui-grid',
+            style: { position: 'relative', width: canvas.w + 'px', height: canvas.h + 'px', transform: 'scale(' + zoom + ')', transformOrigin: 'top left' },
+          },
+          els.map((el) => h('div', {
+            key: el.id,
+            className: 'ui-el' + (el.id === selId ? ' sel' : '') + (el.type === '子画布' ? ' ui-sub' : '') + (el.parent ? ' ui-child' : ''),
+            style: { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' },
+            onMouseDown: (e) => {
+              e.stopPropagation()
+              setSelId(el.id)
+              setDrag({ id: el.id, mode: 'move', sx: e.clientX, sy: e.clientY, ox: el.x, oy: el.y, ow: el.w, oh: el.h })
+            },
+            onClick: (e) => e.stopPropagation(),
+          },
+            el.type === '子画布'
+              ? h('div', { style: { width: '100%', textAlign: 'left', fontSize: '10.5px', opacity: .9 } }, '子画布 · ' + el.w + '×' + el.h)
+              : Array.isArray(el.options) && el.options.length && (el.type === '下拉' || el.type === '勾选框')
+              ? h('div', { style: { textAlign: 'left', width: '100%', padding: '0 4px', fontSize: '11px' } },
+                h('div', { style: { opacity: .85 } }, el.text || el.type),
+                el.options.map((op, oi) => h('div', { key: oi }, (el.type === '勾选框' ? '☐ ' : '· ') + op)))
+              : (el.text || el.type),
+            el.id === selId ? h('div', {
+              className: 'ui-handle',
+              onMouseDown: (e) => {
+                e.stopPropagation()
+                setDrag({ id: el.id, mode: 'size', sx: e.clientX, sy: e.clientY, ox: el.x, oy: el.y, ow: el.w, oh: el.h })
+              },
+            }) : null)))),
+
+        h('p', { className: 'ui-hint' }, '拖元素移动，拖右下角小方块改大小；Ctrl+滚轮在空白处缩放视图（' + Math.round(zoom * 100) + '%，25%–400%）；' + (snap ? '拖动时吸附画布边/中线/其它元素/10px 网格；' : '吸附已关；') + '选中后在下面写文案和功能说明。'),
+        hint ? h('p', { className: 'ui-hint' }, hint) : null,
+        err ? h('p', { className: 'ui-hint ui-err' }, err) : null,
+
+
+        // 已保存的设计稿
+        h('div', { className: 'ui-props' },
+          h('p', { className: 'ui-hint' }, '已保存的设计稿（' + designs.length + '）'),
+          designs.length === 0
+            ? h('p', { className: 'ui-hint' }, '还没有。点上面「保存」就落到工作区 .dsh-info-check\\designs\\')
+            : designs.slice(0, 20).map((d) => h('div', { key: d.name, className: 'ui-row' },
+              h('span', { className: 'ui-hint', style: { flex: '1 1 auto' } }, d.name),
+              h('button', { type: 'button', className: 'ui-mini', onClick: () => open(d) }, '载入'),
+              h('button', { type: 'button', className: 'ui-mini', onClick: () => removeDesign(d) }, '删除'))))),
+        // 属性
+        sel ? h('div', { className: 'ui-props ui-dock' + (propsOpen ? '' : ' ui-props-closed') },
+          h('div', { className: 'ui-row' },
+            h('span', { className: 'ui-hint' }, '属性 · ' + sel.type),
+            h('button', { type: 'button', className: 'ui-mini', onClick: () => setPropsOpen(!propsOpen) }, propsOpen ? '收起 ▾' : '展开 ▸'),
+            h('button', { type: 'button', className: 'ui-mini', style: { marginLeft: 'auto' }, onClick: delSel }, '删掉这个')),
+          h('div', { className: 'ui-props-body' },
+          // 位置 / 尺寸可以直接输数字（原来只有只读文字）
+          h('div', { className: 'ui-row' },
+            h('span', { className: 'ui-hint' }, 'X'),
+            h('input', {
+              className: 'ui-input', type: 'number', value: sel.x, style: { width: '52px' },
+              onChange: (e) => {
+                const v = Number(e.target.value)
+                if (!Number.isFinite(v)) return
+                patchSel({ x: Math.min(Math.max(0, Math.round(v)), Math.max(0, canvas.w - sel.w)) })
+              },
+            }),
+            h('span', { className: 'ui-hint' }, 'Y'),
+            h('input', {
+              className: 'ui-input', type: 'number', value: sel.y, style: { width: '52px' },
+              onChange: (e) => {
+                const v = Number(e.target.value)
+                if (!Number.isFinite(v)) return
+                patchSel({ y: Math.min(Math.max(0, Math.round(v)), Math.max(0, canvas.h - sel.h)) })
+              },
+            }),
+            h('span', { className: 'ui-hint' }, '宽'),
+            h('input', {
+              className: 'ui-input', type: 'number', value: sel.w, style: { width: '52px' },
+              onChange: (e) => {
+                const v = Number(e.target.value)
+                if (!Number.isFinite(v)) return
+                patchSel({ w: Math.min(Math.max(10, Math.round(v)), Math.max(10, canvas.w - sel.x)) })
+              },
+            }),
+            h('span', { className: 'ui-hint' }, '高'),
+            h('input', {
+              className: 'ui-input', type: 'number', value: sel.h, style: { width: '52px' },
+              onChange: (e) => {
+                const v = Number(e.target.value)
+                if (!Number.isFinite(v)) return
+                patchSel({ h: Math.min(Math.max(10, Math.round(v)), Math.max(10, canvas.h - sel.y)) })
+              },
+            })),
+          // 所属画布：主画布，或某个子画布
+          h('div', { className: 'ui-row' },
+            h('span', { className: 'ui-hint' }, '所属画布'),
+            h('select', {
+              className: 'ui-select',
+              value: sel.parent || '',
+              onChange: (e) => patchSel({ parent: e.target.value }),
+            },
+              h('option', { value: '' }, '主画布'),
+              els.filter((x) => x.type === '子画布' && x.id !== sel.id).map((x, i) =>
+                h('option', { key: x.id, value: x.id }, '子画布 #' + (i + 1) + '（' + x.w + '×' + x.h + '）')))),
+          h('input', { className: 'ui-input', type: 'text', value: sel.text || '', placeholder: '文案（界面上显示的字）', onChange: (e) => patchSel({ text: e.target.value }) }),
+          (sel.type === '下拉' || sel.type === '勾选框') ? h('div', { className: 'ui-props' },
+            h('p', { className: 'ui-hint' }, '选项（' + ((sel.options || []).length) + '）'),
+            (sel.options || []).map((op, oi) => h('div', { key: 'op' + oi, className: 'ui-row' },
+              h('span', { className: 'ui-hint', style: { flex: '1 1 auto' } }, op),
+              h('button', {
+                type: 'button', className: 'ui-mini',
+                onClick: () => patchSel({ options: (sel.options || []).filter((_, j) => j !== oi) }),
+              }, '删'))),
+            h('div', { className: 'ui-row' },
+              h('input', {
+                className: 'ui-input', type: 'text', value: optDraft, placeholder: '新选项文字',
+                onChange: (e) => setOptDraft(e.target.value),
+                style: { flex: '1 1 100px' },
+              }),
+              h('button', {
+                type: 'button', className: 'ui-mini',
+                onClick: () => {
+                  const v = String(optDraft || '').trim()
+                  if (!v) return
+                  patchSel({ options: (sel.options || []).concat([v]) })
+                  setOptDraft('')
+                },
+              }, '加选项'))) : null,
+          h('textarea', { className: 'ui-ta', value: sel.fn || '', placeholder: '功能说明：点了 / 填了会发生什么（这是给我看的关键）', onChange: (e) => patchSel({ fn: e.target.value }) }),
+          h('textarea', { className: 'ui-ta', value: sel.note || '', placeholder: '备注（可选）：尺寸、颜色、状态、禁用条件…', onChange: (e) => patchSel({ note: e.target.value }) })))
+          : h('p', { className: 'ui-hint' }, '还没选元素。点画布里的元素，或上面「加元素」。'),
+
+        // 大画布位置：方向盘（照「新界面」设计稿：⬆ 20,0 / ⬅ 0,20 / 动 20,20 / → 40,20 / ⬇ 20,40，各 20×20）
+        h('div', { className: 'ui-pad ui-pad-float', style: { right: padPos.right + 'px', bottom: padPos.bottom + 'px' } },
+          h('div', { className: 'ui-pad-grid' },
+            h('button', { type: 'button', title: '调整画布向上平移', style: { gridArea: '1 / 2' }, onClick: () => panBy(0, 10) }, '⬆'),
+            h('button', { type: 'button', title: '调整画布向左平移', style: { gridArea: '2 / 1' }, onClick: () => panBy(10, 0) }, '⬅'),
+            h('button', {
+              type: 'button', title: '长按移动整体位置',
+              style: Object.assign({ gridArea: '2 / 2' }, padActive ? { borderColor: '#6b5cff', color: '#8f84ff' } : {}),
+              onMouseDown: startPadDrag,
+            }, '动'),
+            h('button', { type: 'button', title: '调整画布向右平移', style: { gridArea: '2 / 3' }, onClick: () => panBy(-10, 0) }, '→'),
+            h('button', { type: 'button', title: '调整画布向下平移', style: { gridArea: '3 / 2' }, onClick: () => panBy(0, -10) }, '⬇')),
+        ),
+      )
+    }
+
+
     return {
       inject: ['slots', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.session'],
       apply(ctx) {
@@ -886,6 +1526,24 @@ window.__ModuleLoader__.load({
             inject: () => ({ remote: ctx.remote }),
           }, DispatchBody)),
           'info-check: dispatch tab body',
+        )
+
+        // UI 画布（手绘界面）：拖 / 新建 / 拉大小 + 每个元素写功能说明，保存成工作区文件
+        ctx.effect(
+          () => ctx.sidebarRightTabs.register({
+            id: UI_ID,
+            kind: UI_KIND,
+            title: () => 'UI 画布',
+            guide: [{ id: 'info-check-ui', order: 24, title: () => 'UI 画布', description: () => '拖出来画界面，写清每个按钮干什么' }],
+          }),
+          'info-check: ui tab type',
+        )
+        ctx.effect(
+          () => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+            name: 'sidebar.right.pane.tab',
+            key: UI_ID,
+          }, UiCanvasBody)),
+          'info-check: ui tab body',
         )
       },
     }

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Information check / Task dispatch",
-    "description": "Give it a task name and it lists the details still missing (check), or researches them first and marks each value with its source (fill). Once the details are settled, the second tab splits the task into packages for sub-agents (web research / coding / review / image & Unity) and reports a progress table after acceptance."
+    "title": "Information check / Task dispatch / UI canvas",
+    "description": "A hand-made tool by 月饼. Six things in one: a missing-info checklist (asks only what you have not given, never guesses); a fill mode that researches first and marks each value 【查到的】 (with source) or 【我猜的】; answer forms (options / multi / text / toggles) that accept partial answers and keep drafts locally; sub-agents can push forms to your sidebar with info_check_submit and read your answers with info_check_wait; task dispatch that splits work into packages for sub-agents and reports a progress table; and a UI canvas for sketching an interface and annotating every element."
   }
 }

@@ -1,10 +1,10 @@
 {
   "name": "dsh-clarify",
-  "version": "1.2.1",
-  "description": "先问清楚再动手：给一个任务名，它列出还缺哪些信息、配置、参数（核对），或先去查证再补上并标来源（补全）；核齐了在第二个标签里把任务拆成任务包派给子 AI。 | Ask first, act second: turn a task name into a missing-info checklist, then dispatch task packages to sub-agents.",
+  "version": "2.4.2",
+  "description": "月饼的自制工具。包含六件事：① 核对清单——只列你还没给的信息、配置、参数，不查不补不猜；② 补全——先去查证再补，补上的标【查到的】（带来源）或【我猜的】；③ 待答表单——选项 / 多选 / 填空 / 开关，没填完也能提交，草稿本地保存；④ 子 AI 直问——子智能体用 info_check_submit 把清单弹到你右侧栏，info_check_wait 取你的答案；⑤ 任务分配——自动拆包派给子 AI（网络查找 / 程序编程 / 审核 / 图像·Unity），验收后出进度表；⑥ UI 画布——拖出界面草图，给每个按钮写清干什么。",
   "type": "module",
   "license": "MIT",
-  "author": "月饼",
+  "author": "YBKIKL",
   "keywords": [
     "deepseek",
     "harness",

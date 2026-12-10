@@ -50,7 +50,7 @@ const CONTENT = `# 信息核对
 
 ## 工具库联动
 
-生成清单前先问一句「工具库在哪」（由用户自己指定，别猜路径、别无脑写死）；用户指了就先看一眼顶层条目名。
+生成清单前先看一眼工具库有什么：\`Get-ChildItem "D:\\月书\\小鱼的工具库" -Force\`（只看顶层条目名）。
 
 - 工具库非空 → 清单里加一项：\`{ "label": "用工具库里的哪些（可多选，也能自己填）", "type": "multi", "options": ["条目名 —— 一句话说明它是干嘛的"] }\`。只放和本任务相关的条目，最多 12 个。
 - **选项必须带用途**：每条写成「名称 —— 它是干嘛的 / 什么时候用」，例如 \`"mtkclient —— 联发科手机刷机救砖"\`。看不出来用途就去看目录里的 README / 子文件猜，实在猜不到就只写名称。
@@ -100,6 +100,23 @@ const CONTENT = `# 信息核对
 - 核对模式一个值都不替她填；她没在面板里点头前，一律不算已确认。
 - 她答完后 \`info_check_wait\` 拿到的就是最终答案，写进回执、别再追问同一项。
 
+### 答完交给谁（每张表单各自选，v1.4.0）
+
+面板里每张待答表单点开后，提交按钮上面有一行 \`答完交给：[上级（小鱼） / 提问的子 AI]\`，默认**上级**：
+
+- 选「上级」：答案照常落进表单，同时插件往**提问方（或当前面板）的上级会话**推一条「信息核对答案（来自程序编程·任务名）：…」，主线 agent 立刻能看到。
+- 选「提问的子 AI」：只落进表单，等提问方 \`info_check_wait\` 自己取。
+- 两种都只是投递方向不同，**不会让任何一方取不到答案**。
+
+## 收到「信息核对指派：」/「信息补全指派：」
+
+她在面板里选了「交给子 AI（我现场开一个）」，会来这么一条。做法：
+
+1. 先按本节规矩定模式与严格度（指派＝只列缺什么；补全＝先查证再补、标【查到的】/【我猜的】）。
+2. 用 \`subagent\` 开一个**核对手**（名字用「网络查找」或最贴合的职能），prompt 里给全：任务名、模式、输出要求——**用 \`info_check_submit\` 提交一张不超过 8 项的清单，\`source\` 填自己的角色名**。
+3. 别自己再发一张重复的表单；它提交后回一句「清单已由 <角色> 弹出」。
+4. 现场开子 AI 失败（报错/超时）→ 你自己补一张，并说明「子 AI 没起来，我直接给你」。
+
 ## 收到「信息核对答案」后
 
 用户会回一段「信息核对答案：<标题>」及逐条 label：值。此时：
@@ -110,7 +127,7 @@ const CONTENT = `# 信息核对
 
 1. 把本轮答案与会话历史里所有「信息核对答案」合并，结合任务名判断是否还缺关键信息。\`multi\` 的答案以「、」分隔，按「、」拆成多项理解。
 2. 若还缺需要用户拍板 / 补充的细节 → 在**正式回复**里再输出一个 \`\`\`json 表单：\`title\` 沿用原任务名，\`items\` 只列「剩余待确认项」；回复可只含这个 JSON 代码块。
-3. 若信息已齐 → 正式回复输出「正式任务」纯文本说明（任务名 + 已确认信息 + 要做的事 + 注意事项），末行写「—— 信息已齐，可开工」。仍不创建任务 JSON、不启动执行。
+3. 若信息已齐 → 正式回复输出「正式任务」纯文本说明（任务名 + 已确认信息 + 要做的事 + 注意事项），**末行写「—— 信息已齐，可开工」，然后停在这里等她喊开工**（她 2026-12-08 明确要求停这一步）。不许自己开工、不许自己判断可以开始。
 4. **二选一，不要混用**：还缺就只用表单问（正文只写提示）；齐了才出正式任务。严禁「既出正式任务、又在正文里追一句确认」——任何确认 / 拍板 / 方式选择都必须做成 json 表单。
 
 ## 任务分配（派活给子 AI）
@@ -134,7 +151,7 @@ const CONTENT = `# 信息核对
 
 - 用 \`subagent\`（独立上下文），不用 \`workflow\`。
 - 同时最多 **5 个**子 AI，其余按编号排队；自动分发时不用先问她排队顺序，直接按编号压着来。
-角色提示词的完整版由用户自己维护（放在用户自己的团队设计文档里）；赶时间就用下面的简版。
+- 每个 subagent 的 prompt ＝ **任务包 6 项（路径写真绝对路径，不给「你懂的」）** ＋ 对应角色的提示词。角色提示词完整版在 \`D:\\月书\\月引\\小鱼的帮手团队\\提示词.md\`，赶时间就用下面的简版。
 - 子 AI 的结论只回到我这里汇总，**不直接发给她**——她只该收到一份说法。
 
 ### 四个角色（拼进 subagent prompt 的简版）
@@ -161,7 +178,13 @@ const CONTENT = `# 信息核对
  * ------------------------------------------------------------------ */
 
 const FORMS_PATH = '/info-check/forms'
+const TARGETS_PATH = '/info-check/targets'
+const SEND_PATH = '/info-check/send'
+const LOG_PATH = '/info-check/log'
 const ANSWERS_PATH = '/info-check/answers'
+const DISMISS_PATH = '/info-check/dismiss'
+const DESIGNS_PATH = '/info-check/designs'
+const DESIGN_DIRNAME = '.dsh-info-check'
 const FORMS_DIR = path.join(os.tmpdir(), 'dsh-info-check', 'forms')
 const FIELD_TYPES = ['options', 'multi', 'fill']
 
@@ -254,7 +277,7 @@ function listPendingForms() {
   for (const name of names) {
     if (!name.endsWith('.json')) continue
     const form = readForm(name.slice(0, -'.json'.length))
-    if (!form || form.answered === true) continue
+    if (!form || form.answered === true || form.dismissed === true) continue
     out.push({
       id: form.id,
       title: form.title,
@@ -316,9 +339,22 @@ async function readJsonBody(req) {
  *   GET  /info-check/answers?id=<id>   取答案
  *   POST /info-check/answers           面板交答案（body: { id, answers }）
  */
-async function handleForms(req, res) {
+async function handleForms(req, res, childInfoOf, debugOf) {
+  const info = typeof childInfoOf === 'function' ? childInfoOf : () => ({ isChild: false, parentSessionId: '' })
   try {
-    if (req.method === 'GET') return sendJson(res, 200, { ok: true, forms: listPendingForms() })
+    if (req.method === 'GET') {
+      const url = new URL(req.url || '/', 'http://localhost')
+      const sessionId = url.searchParams.get('sessionId') || ''
+      if (url.searchParams.get('debug') === '1' && typeof debugOf === 'function') {
+        return sendJson(res, 200, { ok: true, debug: debugOf(sessionId), forms: listPendingForms().length })
+      }
+      // 每张表单带上「谁问的、它的上级是谁」——面板据此决定「答完交给谁」推到哪个会话。
+      const forms = listPendingForms().map((f) => {
+        const who = info(f.sessionId)
+        return { ...f, formParentSessionId: who.parentSessionId || '', formIsChild: !!who.isChild }
+      })
+      return sendJson(res, 200, { ok: true, forms, ...info(sessionId) })
+    }
     if (req.method === 'POST') {
       const form = createForm(await readJsonBody(req))
       return sendJson(res, 200, { ok: true, id: form.id, form })
@@ -337,7 +373,7 @@ async function handleAnswers(req, res) {
       const form = readForm(queryId)
       if (!form) return sendJson(res, 404, { error: 'form not found', id: queryId })
       return sendJson(res, 200, form.answered === true
-        ? { ok: true, answered: true, id: form.id, title: form.title, answers: form.answers || {}, answeredAt: form.answeredAt }
+        ? { ok: true, answered: true, id: form.id, title: form.title, answers: form.answers || {}, answerNote: form.answerNote || '', answeredAt: form.answeredAt }
         : { ok: true, answered: false, id: form.id, title: form.title })
     }
     if (req.method === 'POST') {
@@ -347,8 +383,12 @@ async function handleAnswers(req, res) {
       if (!form) return sendJson(res, 404, { error: 'form not found', id })
       const answers = normalizeAnswers(body, form)
       if (!answers) return sendJson(res, 400, { error: 'answers 要是 {label:值} 或按顺序的数组' })
-      const next = writeForm({ ...form, answers, answered: true, answeredAt: Date.now(), updatedAt: Date.now() })
-      return sendJson(res, 200, { ok: true, answered: true, id: form.id, answers: next.answers })
+      // target：self＝回给填表的会话；parent＝她选「交给上级」，客户端会另外推一条消息上去。
+      const target = body && body.target === 'parent' ? 'parent' : 'self'
+      // 备注：她在提交按钮上面写的那段话，单独存，别混进逐项答案里。
+      const answerNote = typeof (body && body.note) === 'string' ? String(body.note).trim() : ''
+      const next = writeForm({ ...form, answers, answerNote, target, answered: true, answeredAt: Date.now(), updatedAt: Date.now() })
+      return sendJson(res, 200, { ok: true, answered: true, id: form.id, target: next.target, answers: next.answers, answerNote })
     }
     return sendJson(res, 405, { error: 'method not allowed' })
   } catch (error) {
@@ -380,13 +420,406 @@ export function apply(ctx) {
   })()
   const routeAuth = allowsRemote ? 'required' : 'anonymous'
 
+  /** 这个会话是不是子 AI？是的话给出它的根（上级）会话 id，客户端据此显示「答案发给谁」。 */
+  const childInfoOf = (sessionId) => {
+    const out = { isChild: false, parentSessionId: '' }
+    if (!sessionId) return out
+    // 会话 id 有两种写法：`825bd077-…` 和 `session-825bd077-…`，两边都试一遍。
+    const candidates = /^session-/.test(sessionId) ? [sessionId, sessionId.slice(8)] : [sessionId, 'session-' + sessionId]
+    try {
+      const agents = ctx.get('agents')
+      const subs = ctx.get('subagents')
+      const sessions = ctx.get('sessions')
+      let agent
+      if (agents && typeof agents.get === 'function') {
+        for (const id of candidates) {
+          agent = agents.get(id)
+          if (agent) break
+        }
+      }
+      if (agent && subs && typeof subs.rootOf === 'function') {
+        const root = subs.rootOf(agent)
+        const rootId = root && root.id ? String(root.id) : ''
+        const selfId = agent.id ? String(agent.id) : ''
+        if (rootId && selfId && rootId !== selfId) {
+          out.isChild = true
+          out.parentSessionId = rootId
+          return out
+        }
+        if (rootId && selfId) return out
+      }
+      // 兜底：直接从会话头拿 parentSession（子会话才有）。
+      if (sessions && typeof sessions.get === 'function') {
+        for (const id of candidates) {
+          const session = sessions.get(id)
+          const parent = session && session.header && session.header.parentSession
+          if (parent) {
+            out.isChild = true
+            out.parentSessionId = String(parent)
+            break
+          }
+        }
+      }
+    } catch {
+      /* 服务没挂就当主会话，不显示这个选择 */
+    }
+    return out
+  }
+
+  /** 排障：把跟「认子会话」相关的对象都摊开看（本地路由，仅 ?debug=1 时返回）。 */
+  const childDebugOf = (sessionId) => {
+    const out = { sessionId, hasAgents: false, hasSubs: false, hasSessions: false }
+    try {
+      const agents = ctx.get('agents')
+      const subs = ctx.get('subagents')
+      const sessions = ctx.get('sessions')
+      out.hasAgents = !!agents
+      out.hasSubs = !!subs
+      out.hasSessions = !!sessions
+      if (sessions && typeof sessions.get === 'function') {
+        const session = sessions.get(sessionId)
+        out.sessionFound = !!session
+        if (session) {
+          out.sessionKeys = Object.keys(session).slice(0, 30)
+          try { out.header = JSON.parse(JSON.stringify(session.header || null)) } catch { out.header = '(unserializable)' }
+        }
+        try { out.sessionCount = sessions.list().length } catch { /* ignore */ }
+      }
+      if (agents && typeof agents.get === 'function') {
+        const agent = agents.get(sessionId)
+        out.agentFound = !!agent
+        if (agent) {
+          try { out.agentKeys = Object.keys(agent).slice(0, 20) } catch { /* ignore */ }
+          if (subs && typeof subs.rootOf === 'function') {
+            try {
+              const root = subs.rootOf(agent)
+              out.rootId = root && root.id ? String(root.id) : ''
+            } catch (e) {
+              out.rootError = String((e && e.message) || e)
+            }
+          }
+        }
+        try { out.liveIds = agents.list().map((a) => String(a.id)).slice(0, 10) } catch { /* ignore */ }
+      }
+    } catch (e) {
+      out.error = String((e && e.message) || e)
+    }
+    return out
+  }
+
+  /** 核对 / 补全的请求能投给谁：当前会话、上级（若有）、在跑的子 AI。 */
+  const targetsOf = async (sessionId) => {
+    const out = []
+    const push = (id, label) => {
+      if (!id) return
+      if (out.some((x) => x.id === String(id))) return
+      out.push({ id: String(id), label: String(label) })
+    }
+    push(sessionId, '当前会话')
+    let rootId = sessionId
+    try {
+      const info = childInfoOf(sessionId)
+      if (info.isChild) {
+        push(info.parentSessionId, '上级（小鱼）')
+        rootId = info.parentSessionId
+      }
+      const subs = ctx.get('subagents')
+      const agents = ctx.get('agents')
+      const liveAgent = (sid) => {
+        if (!agents || typeof agents.get !== 'function' || !sid) return undefined
+        const ids = /^session-/.test(String(sid)) ? [String(sid), String(sid).slice(8)] : [String(sid), 'session-' + String(sid)]
+        for (const id of ids) {
+          const a = agents.get(id)
+          if (a) return a
+        }
+        return undefined
+      }
+      if (subs && typeof subs.listDescendants === 'function') {
+        const list = await subs.listDescendants(rootId)
+        for (const d of Array.isArray(list) ? list : []) {
+          const id = d && (d.sessionId || d.childSessionId || d.id)
+          if (!id || String(id) === String(sessionId)) continue
+          // 只列还在跑的：收工的子会话 sendMessage 会报「目标会话不在线」。
+          if (!liveAgent(id)) continue
+          // 没标题的就叫「子 AI」，别显示一串 uuid。
+          const label = String((d && (d.title || d.name || d.role)) || '').trim() || '子 AI'
+          push(id, '子 AI·' + label)
+        }
+      }
+    } catch {
+      /* 列不出来就只给当前会话 */
+    }
+    return out
+  }
+
+  /** 把一段话投给另一个会话（子 AI）。host 侧做，浏览器只能投自己那个会话。 */
+  const deliverTo = async (fromSessionId, targetSessionId, text) => {
+    const agents = ctx.get('agents')
+    const subs = ctx.get('subagents')
+    if (!agents || typeof agents.get !== 'function') return { ok: false, error: 'agents 服务不可用' }
+    if (!subs || typeof subs.sendMessage !== 'function') return { ok: false, error: 'subagents 服务不可用' }
+    const pick = (sid) => {
+      const ids = /^session-/.test(String(sid)) ? [String(sid), String(sid).slice(8)] : [String(sid), 'session-' + String(sid)]
+      for (const id of ids) {
+        const a = agents.get(id)
+        if (a) return { agent: a, id }
+      }
+      return null
+    }
+    const target = pick(targetSessionId)
+    if (!target) return { ok: false, error: '目标会话不在线：' + targetSessionId }
+    const sender = pick(fromSessionId)
+    if (!sender) return { ok: false, error: '来源会话不在线：' + fromSessionId }
+    const content = [{ type: 'text', text: String(text || '') }]
+    const mkSignal = () => {
+      try {
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(20000)
+      } catch { /* ignore */ }
+      return undefined
+    }
+    const attempts = [
+      { label: 'opts{signal}', opts: { signal: mkSignal() } },
+      { label: 'opts{signal,mode:queue}', opts: { signal: mkSignal(), mode: 'queue' } },
+      { label: 'opts{signal,kind:user}', opts: { signal: mkSignal(), kind: 'user' } },
+      { label: 'signal-as-arg', opts: mkSignal() },
+      { label: 'opts{}', opts: {} },
+    ]
+    const errors = []
+    for (const a of attempts) {
+      try {
+        const messageId = await subs.sendMessage(sender.agent, target.id, content, a.opts)
+        return { ok: true, via: a.label, messageId: String(messageId || ''), targetId: target.id }
+      } catch (e) {
+        errors.push(a.label + ' → ' + String((e && e.message) || e))
+      }
+    }
+    return { ok: false, error: errors.join(' | '), targetId: target.id }
+  }
+
+  /* ---------------- UI 设计稿（手绘界面用） ---------------- */
+
+  /** 会话自己的工作目录；拿不到退回进程 cwd。 */
+  const dirOf = (sessionId) => {
+    try {
+      const wd = ctx.get('workingDirectory')
+      const sessions = ctx.get('sessions')
+      const session = sessions && typeof sessions.get === 'function' ? sessions.get(sessionId) : undefined
+      if (wd && session && typeof wd.get === 'function') {
+        const d = wd.get(session)
+        if (d) return String(d)
+      }
+    } catch { /* 退回 cwd */ }
+    return process.cwd()
+  }
+
+  const designsDirOf = (dir) => path.join(dir, DESIGN_DIRNAME, 'designs')
+
+  /** 设计稿落两份：.json（机器读，坐标/尺寸/属性） + .md（人读的线框说明）。 */
+  const saveDesign = (dir, name, doc) => {
+    const folder = designsDirOf(dir)
+    fs.mkdirSync(folder, { recursive: true })
+    const safe = String(name || '界面').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40)
+    const stamp = new Date()
+    const pad = (n) => String(n).padStart(2, '0')
+    const ts = `${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}`
+    const base = `${ts}_[${safe}]`
+    const jsonFile = path.join(folder, base + '.json')
+    const mdFile = path.join(folder, base + '.md')
+    fs.writeFileSync(jsonFile, JSON.stringify(doc, null, 2), 'utf8')
+    const lines = []
+    lines.push('# 界面设计稿：' + safe)
+    lines.push('')
+    lines.push('- 画布：' + (doc.canvas ? doc.canvas.w + '×' + doc.canvas.h : '?') + ' px')
+    lines.push('- 元素：' + ((doc.elements || []).length) + ' 个')
+    lines.push('')
+    lines.push('| 序号 | 类型 | 所属画布 | 文案 | 位置 | 尺寸 | 选项 | 功能说明 | 备注 |')
+    lines.push('|---|---|---|---|---|---|---|---|---|')
+    ;(doc.elements || []).forEach((el, i) => {
+      const cell = (v) => String(v || '').replace(/\|/g, '｜').replace(/\r?\n/g, ' ')
+      const opts = Array.isArray(el.options) ? el.options.join('、') : ''
+      // 所属画布：主画布，或第几个子画布
+      const subIds = (doc.elements || []).filter((x) => x.type === '子画布').map((x) => x.id)
+      const owner = el.parent ? ('子画布#' + (subIds.indexOf(el.parent) + 1)) : '主画布'
+      lines.push('| ' + (i + 1) + ' | ' + cell(el.type) + ' | ' + cell(owner) + ' | ' + cell(el.text) + ' | ' + el.x + ',' + el.y + ' | ' + el.w + '×' + el.h + ' | ' + cell(opts) + ' | ' + cell(el.fn) + ' | ' + cell(el.note) + ' |')
+    })
+    lines.push('')
+    lines.push('（.json 里是同一份数据，坐标原点在画布左上角，可直接照着重画。）')
+    fs.writeFileSync(mdFile, lines.join('\n'), 'utf8')
+    return { json: jsonFile, md: mdFile, base }
+  }
+
+  const listDesigns = (dir) => {
+    const folder = designsDirOf(dir)
+    let names = []
+    try { names = fs.readdirSync(folder) } catch { return [] }
+    const out = []
+    for (const n of names) {
+      if (!n.endsWith('.json')) continue
+      const full = path.join(folder, n)
+      let stat
+      try { stat = fs.statSync(full) } catch { continue }
+      out.push({ name: n.replace(/\.json$/, ''), path: full, bytes: stat.size, updatedAt: stat.mtimeMs })
+    }
+    out.sort((a, b) => b.updatedAt - a.updatedAt)
+    return out
+  }
+
+  const readDesign = (dir, name) => {
+    const folder = designsDirOf(dir)
+    const safe = String(name || '').replace(/[\\/:*?"<>|]/g, '_')
+    const full = path.join(folder, safe + '.json')
+    try { return JSON.parse(fs.readFileSync(full, 'utf8')) } catch { return null }
+  }
+
   ctx.inject(['webServer'], (webCtx) => {
+    webCtx.effect(
+      () => webCtx.webServer.register({
+        kind: 'exact',
+        path: DESIGNS_PATH,
+        auth: routeAuth,
+        handler: async (req, res) => {
+          try {
+            const url = new URL(req.url || '/', 'http://localhost')
+            if (req.method === 'GET') {
+              const sessionId = url.searchParams.get('sessionId') || ''
+              const dir = dirOf(sessionId)
+              const name = url.searchParams.get('name') || ''
+              if (name) return sendJson(res, 200, { ok: true, dir, name, doc: readDesign(dir, name) })
+              return sendJson(res, 200, { ok: true, dir, designs: listDesigns(dir) })
+            }
+            if (req.method === 'POST') {
+              const body = await readJsonBody(req)
+              const sessionId = String((body && body.sessionId) || '')
+              const dir = dirOf(sessionId)
+              const doc = body && body.doc ? body.doc : null
+              if (!doc) return sendJson(res, 400, { ok: false, error: '缺 doc' })
+              const saved = saveDesign(dir, body.name, doc)
+              return sendJson(res, 200, { ok: true, dir, saved, designs: listDesigns(dir) })
+            }
+            if (req.method === 'DELETE') {
+              // 删一份设计稿：.json 和同名 .md 一起删
+              const sessionId = url.searchParams.get('sessionId') || ''
+              const name = url.searchParams.get('name') || ''
+              if (!name) return sendJson(res, 400, { ok: false, error: '缺 name' })
+              const dir = dirOf(sessionId)
+              const folder = designsDirOf(dir)
+              const safe = name.replace(/[\\/:*?"<>|]/g, '_')
+              let removed = 0
+              for (const ext of ['.json', '.md']) {
+                const full = path.join(folder, safe + ext)
+                try {
+                  if (fs.existsSync(full)) { fs.unlinkSync(full); removed += 1 }
+                } catch { /* 删不掉就跳过 */ }
+              }
+              return sendJson(res, 200, { ok: true, dir, removed, designs: listDesigns(dir) })
+            }
+            return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+          } catch (error) {
+            return sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      }),
+      'info-check: designs route',
+    )
+    // 面板点按钮的痕迹（排查用）：写到 %TEMP%\info-check-client.log。
+    webCtx.effect(
+      () => webCtx.webServer.register({
+        kind: 'exact',
+        path: LOG_PATH,
+        auth: routeAuth,
+        handler: async (req, res) => {
+          try {
+            const body = await readJsonBody(req)
+            const msg = String((body && body.msg) || '')
+            fs.appendFileSync(path.join(os.tmpdir(), 'info-check-client.log'), new Date().toISOString() + ' ' + msg + '\n')
+            return sendJson(res, 200, { ok: true })
+          } catch (error) {
+            return sendJson(res, 200, { ok: false })
+          }
+        },
+      }),
+      'info-check: client log route',
+    )
+    webCtx.effect(
+      () => webCtx.webServer.register({
+        kind: 'exact',
+        path: SEND_PATH,
+        auth: routeAuth,
+        handler: async (req, res) => {
+          const dbg = []
+          const logIt = (s) => { dbg.push(s); try { fs.appendFileSync(path.join(os.tmpdir(), 'info-check-send.log'), new Date().toISOString() + ' ' + s + '\n') } catch { /* ignore */ } }
+          try {
+            logIt('enter ' + req.method)
+            const body = await readJsonBody(req)
+            logIt('body ok: ' + JSON.stringify(body).slice(0, 200))
+            const from = String((body && body.from) || '')
+            const to = String((body && body.to) || '')
+            const text = String((body && body.text) || '')
+            if (!to) return sendJson(res, 400, { ok: false, error: '缺 to（目标会话）' })
+            if (!text.trim()) return sendJson(res, 400, { ok: false, error: '缺 text' })
+            const result = await deliverTo(from || to, to, text)
+            logIt('deliver: ' + JSON.stringify(result).slice(0, 300))
+            return sendJson(res, result.ok ? 200 : 500, result)
+          } catch (error) {
+            logIt('catch: ' + ((error && error.stack) || String(error)))
+            try {
+              return sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) })
+            } catch (e2) {
+              logIt('sendJson failed: ' + String((e2 && e2.message) || e2))
+              try { res.end() } catch { /* ignore */ }
+              return undefined
+            }
+          }
+        },
+      }),
+      'info-check: send route',
+    )
+    webCtx.effect(
+      () => webCtx.webServer.register({
+        kind: 'exact',
+        path: DISMISS_PATH,
+        auth: routeAuth,
+        handler: async (req, res) => {
+          try {
+            const body = await readJsonBody(req)
+            const id = String((body && body.id) || '')
+            const form = readForm(id)
+            if (!form) return sendJson(res, 404, { ok: false, error: '表单不存在：' + (id || '(空)') })
+            // 只标记「不想看了」，不删文件：子 AI 还在等的话不影响它自己的数据。
+            writeForm({ ...form, dismissed: true, updatedAt: Date.now() })
+            return sendJson(res, 200, { ok: true, id: form.id })
+          } catch (error) {
+            return sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      }),
+      'info-check: dismiss route',
+    )
+    webCtx.effect(
+      () => webCtx.webServer.register({
+        kind: 'exact',
+        path: TARGETS_PATH,
+        auth: routeAuth,
+        handler: async (req, res) => {
+          try {
+            const url = new URL(req.url || '/', 'http://localhost')
+            const sessionId = url.searchParams.get('sessionId') || ''
+            const targets = await targetsOf(sessionId)
+            try { fs.appendFileSync(path.join(os.tmpdir(), 'info-check-hit.log'), new Date().toISOString() + ' targets sid=' + sessionId + ' n=' + targets.length + ' [' + targets.map((x) => x.label).join(',') + ']\n') } catch { /* ignore */ }
+            return sendJson(res, 200, { ok: true, targets })
+          } catch (error) {
+            return sendJson(res, 200, { ok: true, targets: [{ id: '', label: '当前会话' }] })
+          }
+        },
+      }),
+      'info-check: targets route',
+    )
     webCtx.effect(
       () => webCtx.webServer.register({
         kind: 'exact',
         path: FORMS_PATH,
         auth: routeAuth,
-        handler: (req, res) => handleForms(req, res),
+        handler: (req, res) => handleForms(req, res, childInfoOf, childDebugOf),
       }),
       'info-check: forms route',
     )
@@ -493,7 +926,7 @@ export function apply(ctx) {
             form = readForm(id) || form
           }
           return form.answered === true
-            ? JSON.stringify({ ok: true, answered: true, formId: id, title: form.title, answers: form.answers || {}, answeredAt: form.answeredAt }, null, 2)
+            ? JSON.stringify({ ok: true, answered: true, formId: id, title: form.title, answers: form.answers || {}, answerNote: form.answerNote || '', answeredAt: form.answeredAt }, null, 2)
             : JSON.stringify({ ok: true, answered: false, formId: id, title: form.title, hint: '用户还没答。稍后再调一次，或带 timeoutSec 等着。' }, null, 2)
         },
       }),
